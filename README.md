@@ -1,6 +1,11 @@
 # FPGA Based Hardware Acceleration of a CNN Model for Heart Murmur Detection in PCG Signals
 
-* **Group Members:** [Add Group Members] — Ronak Mahlawat ([@ronakmahlawat](https://github.com/ronakmahlawat))
+* **Group Members:**
+  - Ronak Mahlawat ([@ronakmahlawat](https://github.com/ronakmahlawat))
+  - Priyanshu Thakur
+  - Aditya Dubey
+  - Dipanshu Chahar
+ 
 * **University Name:** GLA University
 * **Project Description:** Hardware acceleration of a compact, quantized 1D depthwise-separable Convolutional Neural Network (`TinyMurmurNet`) on FPGA hardware for fast, portable, low-power heart murmur detection from phonocardiogram (PCG) signals to enable scalable cardiac screening.
 
