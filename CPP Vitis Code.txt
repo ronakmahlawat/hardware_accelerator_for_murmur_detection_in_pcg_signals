@@ -1,0 +1,128 @@
+
+#include <stdint.h>
+#include <ap_int.h>
+#include "weights.h"
+
+static int32_t round_value(float x) {
+#pragma HLS INLINE
+    return (x >= 0.0f) ? (int32_t)(x + 0.5f)
+                       : (int32_t)(x - 0.5f);
+}
+
+template<typename IN_T,
+         int CIN, int COUT, int TIN, int TOUT,
+         int K, int STRIDE, int GROUPS>
+void conv_layer(
+    const IN_T in[CIN][TIN],
+    ap_uint<8> out[COUT][TOUT],
+    const int8_t W[COUT][CIN/GROUPS][K],
+    const float A[COUT],
+    const float B[COUT],
+    int pad
+) {
+#pragma HLS INLINE off
+#pragma HLS ALLOCATION operation instances=mul limit=1
+
+    const int CPG = CIN / GROUPS;
+    const int OPG = COUT / GROUPS;
+
+    for (int oc = 0; oc < COUT; oc++) {
+        int group_id = oc / OPG;
+
+        for (int t = 0; t < TOUT; t++) {
+            ap_int<24> acc = 0;
+
+            for (int icg = 0; icg < CPG; icg++) {
+                int ic = group_id * CPG + icg;
+
+                for (int k = 0; k < K; k++) {
+                    int pos = t * STRIDE + k - pad;
+
+                    if (pos >= 0 && pos < TIN) {
+                        ap_int<9> x = (ap_int<9>)in[ic][pos];
+                        ap_int<4> w = (ap_int<4>)W[oc][icg][k];
+                        ap_int<13> product = x * w;
+                        acc += product;
+                    }
+                }
+            }
+
+            float value = (float)acc * A[oc] + B[oc];
+            int32_t q = round_value(value);
+
+            if (q < 0) q = 0;
+            if (q > 255) q = 255;
+
+            out[oc][t] = (ap_uint<8>)q;
+        }
+    }
+}
+
+void pcg_int8_top(
+    const ap_int<8> input[N_MELS][WIN_FRAMES],
+    float *logit
+) {
+#pragma HLS INTERFACE m_axi port=input offset=slave bundle=gmem0 depth=2880
+#pragma HLS INTERFACE m_axi port=logit offset=slave bundle=gmem1 depth=1
+#pragma HLS INTERFACE s_axilite port=input bundle=control
+#pragma HLS INTERFACE s_axilite port=logit bundle=control
+#pragma HLS INTERFACE s_axilite port=return bundle=control
+
+    static ap_uint<8> x0[L0_COUT][45];
+    static ap_uint<8> x1[L1_COUT][23];
+    static ap_uint<8> x2[L2_COUT][23];
+    static ap_uint<8> x3[L3_COUT][12];
+    static ap_uint<8> x4[L4_COUT][12];
+    static ap_uint<8> x5[L5_COUT][12];
+    static ap_uint<8> x6[L6_COUT][12];
+
+    conv_layer<ap_int<8>, N_MELS, L0_COUT, WIN_FRAMES, 45,
+               L0_K, L0_STRIDE, L0_GROUPS>(
+        input, x0, L0_W, L0_A, L0_B, L0_PAD);
+
+    conv_layer<ap_uint<8>, L0_COUT, L1_COUT, 45, 23,
+               L1_K, L1_STRIDE, L1_GROUPS>(
+        x0, x1, L1_W, L1_A, L1_B, L1_PAD);
+
+    conv_layer<ap_uint<8>, L1_COUT, L2_COUT, 23, 23,
+               L2_K, L2_STRIDE, L2_GROUPS>(
+        x1, x2, L2_W, L2_A, L2_B, L2_PAD);
+
+    conv_layer<ap_uint<8>, L2_COUT, L3_COUT, 23, 12,
+               L3_K, L3_STRIDE, L3_GROUPS>(
+        x2, x3, L3_W, L3_A, L3_B, L3_PAD);
+
+    conv_layer<ap_uint<8>, L3_COUT, L4_COUT, 12, 12,
+               L4_K, L4_STRIDE, L4_GROUPS>(
+        x3, x4, L4_W, L4_A, L4_B, L4_PAD);
+
+    conv_layer<ap_uint<8>, L4_COUT, L5_COUT, 12, 12,
+               L5_K, L5_STRIDE, L5_GROUPS>(
+        x4, x5, L5_W, L5_A, L5_B, L5_PAD);
+
+    conv_layer<ap_uint<8>, L5_COUT, L6_COUT, 12, 12,
+               L6_K, L6_STRIDE, L6_GROUPS>(
+        x5, x6, L6_W, L6_A, L6_B, L6_PAD);
+
+    float total = 0.0f;
+
+    for (int c = 0; c < L6_COUT; c++) {
+        ap_uint<16> sum = 0;
+        ap_uint<8> maximum = 0;
+
+        for (int t = 0; t < 12; t++) {
+            ap_uint<8> v = x6[c][t];
+            sum += v;
+
+            if (v > maximum)
+                maximum = v;
+        }
+
+        float avg = (float)sum / 12.0f;
+
+        total += (float)FC_W[c] * avg;
+        total += (float)FC_W[c + L6_COUT] * (float)maximum;
+    }
+
+    *logit = total * FC_SCALE + FC_BIAS;
+}
